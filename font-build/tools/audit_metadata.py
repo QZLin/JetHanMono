@@ -26,8 +26,9 @@
   M9 (2:1 网格字形级检查) 与 M14 (woff2-ttf 孪生比对) 由同版本 TTF 包
   覆盖, 不在 woff2 包内重复。
 
-检查范围 (M1-M16): 字体修订/日期/命名/厂商标识/RIBBI 位/ulUnicodeRange
-按 cmap 重算/cmap 双子表与 2:1 网格/垂直度量锁/post 等宽位/跨字重一致性/
+检查范围 (M1-M17): 字体修订/日期/命名/厂商标识/RIBBI 位/ulUnicodeRange
+按 cmap 重算/ulCodePageRange 按 cmap 重算 (FontForge 算法, GDI charset
+声明一致性)/cmap 双子表与 2:1 网格/垂直度量锁/post 等宽位/跨字重一致性/
 woff2 与 ttf 元数据一致/OFL 文本完整性/保留字体名清理/方案归属标注
 (nameID 10 尾句与 中 字实测几何互证).
 """
@@ -40,6 +41,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from fontTools.ttLib import TTFont  # noqa: E402
+from fontTools.ttLib.tables.O_S_2f_2 import calcCodePageRanges  # noqa: E402
 from rename import (  # noqa: E402
     FAMILY, VERSION, RELEASE_DATE, MANUFACTURER, VENDOR_URL, VEND_ID,
     WEIGHT_NAMES, compute_unicode_ranges, description_for, detect_variant,
@@ -148,6 +150,33 @@ def audit_font(path, prefix):
     check(prefix, "M8 ulUnicodeRange ⊇ cmap 实际覆盖",
           not any(miss), f"缺位={[hex(x) for x in miss if x]}")
 
+    # ---- M17 ulCodePageRange == cmap 派生 (GDI charset 声明一致性, 1.006+) ----
+    # GDI 依 OS/2 ulCodePageRange (fsCsb) 决定字体对外枚举的 charset; charset
+    # 感知链路 (CFontDialog 返回的 lfCharSet / LOGFONT 存档 / A 系文本 API /
+    # 按 charset 的字体替换) 都以它为依据。审计不信任 rename 的实现, 直接用
+    # fontTools 内置 FontForge 算法从 cmap 重算, 要求声明值与重算值完全一致,
+    # 且 cmap 覆盖 CJK 标记码点时对应代码页位已置位
+    # (位编号按微软规范: bit17=932 bit18=936 bit19=949 bit20=950 bit21=1361)。
+    cp_uni = set()
+    for t in f["cmap"].tables:
+        if t.isUnicode():
+            cp_uni.update(t.cmap.keys())
+    want1 = want2 = 0
+    for b in calcCodePageRanges(cp_uni):
+        if b < 32:
+            want1 |= 1 << b
+        else:
+            want2 |= 1 << (b - 32)
+    got1, got2 = os2.ulCodePageRange1, os2.ulCodePageRange2
+    cjk_marker = ((17, 0x30A8), (18, 0x3105), (19, 0x3131),
+                  (20, 0x5939), (21, 0xACF4))
+    miss_cjk = [hex(cp) for bit, cp in cjk_marker
+                if cp in cp_uni and not (got1 >> bit) & 1]
+    check(prefix, "M17 ulCodePageRange == cmap 派生(FontForge) 且 CJK 位置位",
+          (got1, got2) == (want1, want2) and not miss_cjk,
+          f"cp1={got1:#010x}/want={want1:#010x} cp2={got2:#010x}/want={want2:#010x}"
+          + (f" 缺CJK位(标记码点)={miss_cjk}" if miss_cjk else ""))
+
     # ---- M9 cmap 子表 + 2:1 网格 (仅 ttf; woff2 的字形覆盖由 M14 与 ttf 比对背书) ----
     if not is_woff2:
         subs = {(t.format, t.platformID, t.platEncID) for t in f["cmap"].tables}
@@ -221,6 +250,7 @@ def audit_font(path, prefix):
         "created": head.created, "modified": head.modified,
         "vendID": os2.achVendID,
         "ranges": declared,
+        "cpRanges": [got1, got2],
         "panose": [os2.panose.bFamilyType, os2.panose.bSerifStyle,
                    os2.panose.bWeight, os2.panose.bProportion,
                    os2.panose.bContrast, os2.panose.bStrokeVariation,
@@ -238,7 +268,7 @@ def audit_cross_weight(summaries, prefix):
     if len(summaries) < 2:
         return
     fields = ["fontRevision", "created", "modified", "vendID", "ranges",
-              "panose", "upem", "xHeight", "capHeight", "vert"]
+              "cpRanges", "panose", "upem", "xHeight", "capHeight", "vert"]
     def _h(v):
         return tuple(v) if isinstance(v, list) else v
     for fld in fields:

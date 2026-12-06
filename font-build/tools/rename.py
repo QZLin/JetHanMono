@@ -65,7 +65,14 @@ sys.path.insert(0, HERE)
 from os2_ranges import OS2_RANGES  # noqa: E402  (generated, same dir)
 
 FAMILY = "JetHan Mono"
-VERSION = "1.005"   # 1.005: nameID 10 标注方案归属 (Variant: Centered/Scaled),
+VERSION = "1.006"   # 1.006: OS/2 ulCodePageRange 按合并后 cmap 重算 (fontTools 内置
+                    #        FontForge 算法 recalcCodePageRanges): 补齐 Big5(950) 位,
+                    #        清理上游遗留的 reserved 位, 使 GDI charset 声明与 cmap
+                    #        完全一致 (Sarasa/Maple/ufo2ft 同款做法, 审计 M17 锁定)。
+                    #        fontview.exe/Ditto 中文空白全量取证见 probe 分支报告:
+                    #        cmap f4 二分查找 42798 码点零失败/maxp 实算精确/
+                    #        FreeType 全字形加载零错误/bbox 与 lsb 全局一致。
+                    # 1.005: nameID 10 标注方案归属 (Variant: Centered/Scaled),
                     #        解决"两方案同名无法辨识已装哪个"的排查难题
                     #        (不改家族名/PS 名, 双方案照旧同名共存);
                     # 1.004: 发行重构 -- 4 压缩包 (居中/缩放 x ttf/woff2, 包内无后缀)
@@ -80,7 +87,7 @@ BUILDER = "fontbuild"
 #  recalcTimestamp=True 再次用当前时间覆盖 modified -- 所以除固定值外
 #  还必须关掉 recalcTimestamp, 见 rename_font 内)
 # fontTools 内部把这两个字段存为 Mac 纪元 (1904-01-01) 整秒
-RELEASE_DATE_STR = "2026-11-24 00:00:00"
+RELEASE_DATE_STR = "2026-12-06 00:00:00"
 RELEASE_DATE = int(
     (datetime.fromisoformat(RELEASE_DATE_STR) - datetime(1904, 1, 1)).total_seconds()
 )
@@ -353,6 +360,19 @@ def rename_font(path, expect_variant=None):
     o2.ulUnicodeRange3 |= r[2]
     o2.ulUnicodeRange4 |= r[3]
 
+    # ulCodePageRange1/2: GDI 依这两个字段 (FONTSIGNATURE.fsCsb) 决定字体对外
+    # 枚举的 charset, charset 感知链路 (CFontDialog 返回的 lfCharSet、LOGFONT
+    # 存档、A 系文本 API、按 charset 的字体替换) 都拿它当依据。Merger 对这两
+    # 个字段只做 bitwise_or, 上游声明什么就留什么 -- 上游遗留值含无用 reserved
+    # 位且缺 Big5(950)。这里按同款哲学从合并后 cmap 重算并整体替换 (声明值与
+    # cmap 完全一致, 不再保留来历不明的位)。算法用 fontTools 内置
+    # recalcCodePageRanges (FontForge OS2FigureCodePages 的直译), 即 ufo2ft/
+    # fontmake 出厂默认; Sarasa Gothic (metadata.mjs |= CP936) 与 maple-font
+    # (cjk/presets.py 显式 1<<0|1<<18) 也显式补 CJK 位 -- 纯 Merger 管线不改
+    # 这两个字段就与标准 CJK 字体 (微软字体目录 YaHei/SimSun 均含 936 位) 不齐。
+    # 审计 M17 锁定 "声明 == FontForge 算法从 cmap 算出的值"。
+    o2.recalcCodePageRanges(f)
+
     # metric fixup: CJK glyphs are 1200u wide; JetBrains' hhea.advanceWidthMax
     # was 600, which no longer describes the merged font
     amax = max(a for a, _lsb in f["hmtx"].metrics.values())
@@ -396,7 +416,8 @@ def rename_font(path, expect_variant=None):
           f"winAsc={os2.usWinAscent} winDesc={os2.usWinDescent} "
           f"fontRev={f['head'].fontRevision} vend={f['OS/2'].achVendID!r} "
           f"ranges=({o2.ulUnicodeRange1:#x},{o2.ulUnicodeRange2:#x},"
-          f"{o2.ulUnicodeRange3:#x},{o2.ulUnicodeRange4:#x})")
+          f"{o2.ulUnicodeRange3:#x},{o2.ulUnicodeRange4:#x}) "
+          f"cp=({o2.ulCodePageRange1:#010x},{o2.ulCodePageRange2:#010x})")
 
 
 def main():

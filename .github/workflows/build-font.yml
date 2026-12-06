@@ -321,6 +321,13 @@ jobs:
             （"Variant of this file: Centered / Scaled."）, 可在系统字体属性中辨识已装方案;
             1.005 相对 1.004 无任何几何/度量变化, 仅新增该标注与构建依赖锁版。
 
+            **1.006 起 OS/2 ulCodePageRange 按合并后 cmap 重算**（fontTools 内置
+            FontForge 算法, 与 Sarasa Gothic / Maple Mono CN / ufo2ft 做法一致）:
+            补齐 Big5(950) 代码页位并清理上游遗留的 reserved 位, 使 GDI charset
+            声明与 cmap 实际覆盖完全一致, 字体在任何 Windows locale 下的 charset
+            枚举（GB2312/Big5/Shift-JIS/Wansung/Johab）均与字形覆盖相称。
+            几何/度量/cmap 无任何变化。
+
             ## 压缩包（4 个, 包内字体文件**不带**变体后缀, 平铺 + OFL, 解压即用）
 
             | 压缩包 | 方案 | 内容 |
@@ -366,7 +373,7 @@ jobs:
               （CJK 侧无 Heavy/ExtraLight, 按 usWeightClass 就近映射, 最重映射到 Noto Black）
             - 两套方案共用同一构建管线与全部质量门槛（verify / JBM 不变量 / HarfBuzz 塑形 / 元数据审计）
             - 元数据完整: fontRevision 与 nameID5 一致、固定发布日、厂商/设计者/许可/URL 齐全、
-              ulUnicodeRange 按合并后 cmap 重算（OS/2 vendID 'JHM '）
+              ulUnicodeRange 与 ulCodePageRange 按合并后 cmap 重算（OS/2 vendID 'JHM '）
             - 许可: SIL OFL 1.1（思源保留字体名 'Source', 故本衍生字体另取名）
           files: |
             dist/JetHanMono-*.zip

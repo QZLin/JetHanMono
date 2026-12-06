@@ -42,6 +42,13 @@ JetHanMono-<字重>-Centered.woff2 JetHanMono-<字重>-Scaled.woff2
 2. **解压注意**：四个压缩包内文件**同名**（无后缀，如 `JetHanMono-Regular.ttf`），解压到同一目录会静默互相覆盖——务必每个 zip 单独目录解压后再安装，否则极易把居中版当成缩放版装进去。
 3. **换版本重装姿势**：完全退出 IDE → 卸载全部 JetHan Mono 字体 → 重启（或重启 Windows Font Cache 服务）→ 安装新包 → 重新打开 IDE；Java 对字体文件缓存较激进，必要时 IDE 内再执行 File → Invalidate Caches。
 
+**fontview.exe / Ditto 等 GDI 系应用中文空白**（probe branch 报告 `probe/2026-12-06-gdi-blank-fontview-ditto.md`）：字体二进制已做全量取证（cmap format 4 按 GDI 二分查找 42798 码点逐点模拟零失败、maxp 与实际轮廓精确一致、FreeType 全字形 45314 个加载零错误、bbox/lsb 全局一致），1.006 起 OS/2 代码页声明也已与 cmap 对齐。若仍空白，按概率从高到低：
+
+1. **确认实际生效的字体文件**：字体属性 → 详细信息 → 版本号应为本轮安装的版本（1.006+）。Windows 对同名族字体的覆盖安装常残留 `JetHanM_1.ttf` 等旧文件，GDI 与 DirectWrite 各有独立缓存，"A 应用旧文件、B 应用新文件"是完全现实的组合；
+2. 按上面第 3 条彻底重装（卸载全部 → 重启 → 只装一个方案）；
+3. Ditto 需在选项里**重新选择一次字体**（其 INI 存档的 LOGFONT/charset 是旧值时不会自动跟随字体文件更新）；
+4. 仍异常时用报告第 6 节的 PowerShell 判定脚本定位（GDI 出墨/charset/残留文件三项一次性给出答案）。
+
 **编辑器中文右侧出现空白的排查顺序**：
 
 1. 先按第 1 条确认装的到底是哪个方案——居中版两侧留白属设计使然，不是缺陷；
