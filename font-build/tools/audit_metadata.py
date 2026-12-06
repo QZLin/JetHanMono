@@ -177,6 +177,44 @@ def audit_font(path, prefix):
           f"cp1={got1:#010x}/want={want1:#010x} cp2={got2:#010x}/want={want2:#010x}"
           + (f" 缺CJK位(标记码点)={miss_cjk}" if miss_cjk else ""))
 
+    # ---- M18 xAvgCharWidth == 拉丁加权公式 (GDI DBCS 半格宽一致性, 1.007+) ----
+    # GDI 把 tmAveCharWidth (= OS/2.xAvgCharWidth) 当 DBCS 半格宽:
+    # 全角字符步进 = 2 x tmAveCharWidth。Merger 收尾把它重算为全部非零宽度
+    # 字形的算术平均 (现行 spec 写法), CJK 占 96% 的合并字体被拉到 1176,
+    # GDI 全角步进因此变成 2352, 每个汉字多出约一格空白 (CI Windows 探针
+    # 实锤, fontview/Ditto 异常空白根因)。必须按旧版加权公式落在拉丁格宽;
+    # 同时与 Basic Latin 众数 advance 对拍 (等宽字体两者必须一致)。
+    # 独立重算, 不信任 rename.py 的实现 (与 M17 同哲学)。
+    xw = {
+        0x61: 64, 0x62: 14, 0x63: 27, 0x64: 35, 0x65: 100, 0x66: 20,
+        0x67: 14, 0x68: 42, 0x69: 63, 0x6A: 3, 0x6B: 6, 0x6C: 35,
+        0x6D: 20, 0x6E: 56, 0x6F: 56, 0x70: 17, 0x71: 4, 0x72: 49,
+        0x73: 56, 0x74: 71, 0x75: 31, 0x76: 10, 0x77: 18, 0x78: 3,
+        0x79: 18, 0x7A: 2, 0x20: 166,
+    }
+    cm_m18 = f.getBestCmap()
+    hm_m18 = f["hmtx"]
+    xnum = xden = 0
+    for cp, wgt in xw.items():
+        g = cm_m18.get(cp)
+        if g is None:
+            continue
+        xnum += wgt * hm_m18[g][0]
+        xden += wgt
+    want_xavg = int(round(xnum / xden)) if xden else -1
+    latin_advs = [hm_m18[cm_m18[c]][0] for c in range(0x21, 0x7F) if c in cm_m18]
+    modal = None
+    if latin_advs:
+        cnt = {}
+        for a in latin_advs:
+            cnt[a] = cnt.get(a, 0) + 1
+        modal = max(cnt, key=lambda k: cnt[k])
+    tol = max(2, int((modal or 0) * 0.05))
+    check(prefix, "M18 xAvgCharWidth == 拉丁加权公式(=GDI DBCS 半格宽)",
+          want_xavg > 0 and os2.xAvgCharWidth == want_xavg
+          and (modal is None or abs(os2.xAvgCharWidth - modal) <= tol),
+          f"xAvg={os2.xAvgCharWidth} want={want_xavg} modalLatin={modal}")
+
     # ---- M9 cmap 子表 + 2:1 网格 (仅 ttf; woff2 的字形覆盖由 M14 与 ttf 比对背书) ----
     if not is_woff2:
         subs = {(t.format, t.platformID, t.platEncID) for t in f["cmap"].tables}

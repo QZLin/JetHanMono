@@ -65,7 +65,18 @@ sys.path.insert(0, HERE)
 from os2_ranges import OS2_RANGES  # noqa: E402  (generated, same dir)
 
 FAMILY = "JetHan Mono"
-VERSION = "1.006"   # 1.006: OS/2 ulCodePageRange 按合并后 cmap 重算 (fontTools 内置
+VERSION = "1.007"   # 1.007: OS/2.xAvgCharWidth 按旧版加权公式重算为拉丁格宽 600。
+                    #        根因: Merger 收尾把 xAvgCharWidth 重算为全部非零宽度
+                    #        字形的算术平均 (现行 spec 写法), CJK 占 96% 的合并
+                    #        字体被拉到 1176; 而 GDI 无视微软"勿依赖此值排版"的
+                    #        警告, 把 tmAveCharWidth 当 DBCS 半格宽 -> 全角步进
+                    #        = 2x1176 = 2352, 每个汉字多出约一个格宽的空白
+                    #        (fontview/Ditto 异常空白的根因, CI Windows 探针
+                    #        run 47643849616 实锤)。Sarasa Gothic 显式设
+                    #        xAvgCharWidth=拉丁格宽 (500), JetBrains Mono 上游
+                    #        也是 600, 使 2x tmAve == CJK 步进, 两套规则下都正确。
+                    #        审计 M18 锁定。
+                    # 1.006: OS/2 ulCodePageRange 按合并后 cmap 重算 (fontTools 内置
                     #        FontForge 算法 recalcCodePageRanges): 补齐 Big5(950) 位,
                     #        清理上游遗留的 reserved 位, 使 GDI charset 声明与 cmap
                     #        完全一致 (Sarasa/Maple/ufo2ft 同款做法, 审计 M17 锁定)。
@@ -262,6 +273,39 @@ def make_license_text():
     return header + "\n" + body + "\n"
 
 
+def compute_x_avg_char_width(f):
+    """OS/2.xAvgCharWidth 旧版 (v0-2) 加权公式重算.
+
+    现行 spec 改成了"全部非零宽度字形的算术平均", 但 GDI 依旧把它当
+    tmAveCharWidth / DBCS 半格宽 (全角步进 = 2 x 该值), CJK 占绝对多数的
+    合并字体按现行 spec 算会污染 GDI 全角步进 (实测 2352)。旧版公式
+    (a-z=64, space=166 等加权, 权重合计 1000, 除以 1000) 落在拉丁格宽,
+    与 JetBrains Mono 上游 (600) 和 Sarasa Gothic (显式设拉丁格宽 500)
+    的实践一致, 使 2 x tmAve == CJK 步进 1200 恒成立。
+    对缺字字符按现存权重归一化 (不因缺字而压低均值)。
+    """
+    weights = {
+        0x61: 64, 0x62: 14, 0x63: 27, 0x64: 35, 0x65: 100, 0x66: 20,
+        0x67: 14, 0x68: 42, 0x69: 63, 0x6A: 3, 0x6B: 6, 0x6C: 35,
+        0x6D: 20, 0x6E: 56, 0x6F: 56, 0x70: 17, 0x71: 4, 0x72: 49,
+        0x73: 56, 0x74: 71, 0x75: 31, 0x76: 10, 0x77: 18, 0x78: 3,
+        0x79: 18, 0x7A: 2, 0x20: 166,
+    }
+    cm = f.getBestCmap()
+    hm = f["hmtx"]
+    num = den = 0
+    for cp, w in weights.items():
+        g = cm.get(cp)
+        if g is None:
+            continue
+        adv = hm[g][0]
+        num += w * adv
+        den += w
+    if den == 0:
+        raise SystemExit("ERROR: 加权字符全部缺字, 无法重算 xAvgCharWidth")
+    return int(round(num / den))
+
+
 def rename_font(path, expect_variant=None):
     f = TTFont(path, recalcTimestamp=False)  # 固定 modified, 不让 save 写入当前时间
 
@@ -373,6 +417,21 @@ def rename_font(path, expect_variant=None):
     # 审计 M17 锁定 "声明 == FontForge 算法从 cmap 算出的值"。
     o2.recalcCodePageRanges(f)
 
+    # OS/2.xAvgCharWidth: Merger 收尾把它重算为"全部非零宽度字形的算术平均"
+    # (现行 spec 的 Average weighted escapement 写法, fontTools merge 的注释:
+    # "Will be recalculated at the end on the merged font"), CJK 占 96% 的合并
+    # 字体被拉到 1176。而 GDI 无视微软规范"强烈建议实现者勿依赖此值排版"的
+    # 警告, 把 tmAveCharWidth 当 DBCS 半格宽使用: 全角字符步进 =
+    # 2 x tmAveCharWidth (CI Windows 探针实测: xAvg=1176 -> tmAve=1176 ->
+    # GetCharWidth32W(中)=2352, 中文串渲染间隙 ~1469u ≈ 一格空白, 即
+    # fontview/Ditto 异常空白的根因)。旧版 (OS/2 v0-2) 规范的加权公式
+    # (a-z=64, space=166 等, 权重合计 1000) 落在拉丁格宽上, JetBrains Mono
+    # 上游 = 600, Sarasa Gothic 显式设 500 (= 其拉丁格宽), 均使
+    # 2 x tmAve == CJK 步进, 在 GDI 的任何度量路径下都正确。
+    # 这里按旧版加权公式重算; 审计 M18 锁定。
+    xavg = compute_x_avg_char_width(f)
+    o2.xAvgCharWidth = xavg
+
     # metric fixup: CJK glyphs are 1200u wide; JetBrains' hhea.advanceWidthMax
     # was 600, which no longer describes the merged font
     amax = max(a for a, _lsb in f["hmtx"].metrics.values())
@@ -417,7 +476,8 @@ def rename_font(path, expect_variant=None):
           f"fontRev={f['head'].fontRevision} vend={f['OS/2'].achVendID!r} "
           f"ranges=({o2.ulUnicodeRange1:#x},{o2.ulUnicodeRange2:#x},"
           f"{o2.ulUnicodeRange3:#x},{o2.ulUnicodeRange4:#x}) "
-          f"cp=({o2.ulCodePageRange1:#010x},{o2.ulCodePageRange2:#010x})")
+          f"cp=({o2.ulCodePageRange1:#010x},{o2.ulCodePageRange2:#010x}) "
+          f"xAvgCharWidth={os2.xAvgCharWidth}")
 
 
 def main():
