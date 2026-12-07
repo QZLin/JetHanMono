@@ -30,9 +30,9 @@ JetHanMono-<字重>-Centered.woff2 JetHanMono-<字重>-Scaled.woff2
 
 内容与压缩包内完全一致，仅文件名加方案后缀便于区分（如 `JetHanMono-Bold-Centered.ttf`），需要单档字重时可免解包直接下载；预览站即从 Latest Release 加载这批散装 woff2。
 
-两套方案共用同一套质量门槛（`verify.py` / JBM 全字形不变量 / HarfBuzz 塑形 / 元数据审计），除 CJK 几何外一切一致。
+两套方案共用同一套质量门槛（`verify.py` / JBM 全字形不变量 / HarfBuzz 塑形 / 元数据审计 / **Windows 原生渲染门禁**），除 CJK 几何外一切一致。每次 CI 构建的 artifact 同时提供**拆分形态**（`JetHanMono-fonts`：centered/scaled 目录下的独立字体文件）与**打包形态**（`JetHanMono-packages`：与 Release 逐字节一致的 4 个压缩包），与 Release 资产同构。
 
-> 历史：v1.001–v1.002 曾在"缩放"与"居中"之间反复；v3 定版居中方案后，应需求自 1.003 起将缩放方案以独立包形式并线提供，两者长期共存、同版本号发布。1.005 相对 1.004 无任何几何/度量变化，仅新增方案归属标注与构建依赖锁版。
+> 历史：v1.001–v1.002 曾在"缩放"与"居中"之间反复；v3 定版居中方案后，应需求自 1.003 起将缩放方案以独立包形式并线提供，两者长期共存、同版本号发布。1.005 新增方案归属标注；1.006 重算 OS/2 代码页声明；1.007 修复 GDI 全角步进异常（详见 `docs/render-probe/`）。
 
 ## 方案辨识与常见问题排查
 
@@ -42,12 +42,12 @@ JetHanMono-<字重>-Centered.woff2 JetHanMono-<字重>-Scaled.woff2
 2. **解压注意**：四个压缩包内文件**同名**（无后缀，如 `JetHanMono-Regular.ttf`），解压到同一目录会静默互相覆盖——务必每个 zip 单独目录解压后再安装，否则极易把居中版当成缩放版装进去。
 3. **换版本重装姿势**：完全退出 IDE → 卸载全部 JetHan Mono 字体 → 重启（或重启 Windows Font Cache 服务）→ 安装新包 → 重新打开 IDE；Java 对字体文件缓存较激进，必要时 IDE 内再执行 File → Invalidate Caches。
 
-**fontview.exe / Ditto 等 GDI 系应用中文空白**（probe branch 报告 `probe/2026-12-06-gdi-blank-fontview-ditto.md`）：字体二进制已做全量取证（cmap format 4 按 GDI 二分查找 42798 码点逐点模拟零失败、maxp 与实际轮廓精确一致、FreeType 全字形 45314 个加载零错误、bbox/lsb 全局一致），1.006 起 OS/2 代码页声明也已与 cmap 对齐。若仍空白，按概率从高到低：
+**fontview.exe / 原生字体选择器 / Ditto 中文字符间约一字宽空白（已修复，1.007）**：根因是 `OS/2.xAvgCharWidth` 被 fontTools Merger 收尾重算为全部字形宽度的算术平均（1176），而 Windows GDI 把 `tmAveCharWidth` 当作 DBCS 半格宽参与步进计算，全角步进变成 2×1176=2352，每个汉字凭空多出约一个全角格空白（DWrite 路径不读该字段，故 PyCharm/浏览器正常）。1.007 已将该字段收敛回拉丁格宽 600，并新增 CI Windows 原生渲染门禁（GDI + DirectWrite 探针，双变体 × 8 字重全检）锁定该行为。根因链与归因矩阵见 `docs/render-probe/2026-12-06-gdi-cjk-blank-root-cause.md`。若升级后仍复现，按概率从高到低：
 
 1. **确认实际生效的字体文件**：字体属性 → 详细信息 → 版本号应为本轮安装的版本（1.006+）。Windows 对同名族字体的覆盖安装常残留 `JetHanM_1.ttf` 等旧文件，GDI 与 DirectWrite 各有独立缓存，"A 应用旧文件、B 应用新文件"是完全现实的组合；
 2. 按上面第 3 条彻底重装（卸载全部 → 重启 → 只装一个方案）；
 3. Ditto 需在选项里**重新选择一次字体**（其 INI 存档的 LOGFONT/charset 是旧值时不会自动跟随字体文件更新）；
-4. 仍异常时用报告第 6 节的 PowerShell 判定脚本定位（GDI 出墨/charset/残留文件三项一次性给出答案）。
+4. 仍异常时用 `font-build/tools/diagnose_font.py` 做表级诊断（本地即可跑，无需 Windows），并携带字体版本号（属性里的版本号）提 issue。
 
 **编辑器中文右侧出现空白的排查顺序**：
 
@@ -140,14 +140,18 @@ JetHanMono is an **additive extension** of JetBrains Mono, not a redesign or mod
 ```
 font-build/
 ├── build.sh            # 一键构建（双变体/并行/去重/指纹增量；Windows Git Bash 兼容，CRLF 自愈）
-├── tools/              # 13 个工具脚本（源下载 / 分组去重 / 六步管线 / 双变体吸附 / 校验）
+├── tools/              # 管线与校验工具（源下载 / 分组去重 / 六步管线 / 双变体吸附 / 校验 / 元数据审计）
+│   ├── win_gate/       # Windows 原生渲染门禁（CI 发布门槛：GDI + DWrite 探针）
+│   └── diagnose_font.py  # 表级诊断（GDI/DWrite 敏感表取证，本地可跑）
 ├── downloads/          # 上游源字体（fetch_sources.sh 生成，不入库）
 └── output/<variant>/   # 构建产物（centered/ 与 scaled/ 各一套，文件名相同）
-.github/workflows/      # GitHub Actions：build / test / release 三 job，
-                        # 测试为发布质量门槛（dispatch 可选跑、默认勾选）；
-                        # release 打 4 个压缩包（居中/缩放 x ttf/woff2，包内无后缀）
-                        # + 32 个散装字体（带 -Centered/-Scaled 后缀）；
-                        # metadata-audit 逐包审计分发资产
+docs/render-probe/      # 渲染兼容性排查文档（GDI 全角步进根因定案等）
+.github/workflows/      # GitHub Actions：build / test / win-gate / release 四 job，
+                        # 测试与 Windows 渲染门禁为发布质量门槛（dispatch 可选跑 test、
+                        # 默认勾选；win-gate 必跑）；release 发布 4 个压缩包
+                        # （居中/缩放 x ttf/woff2，包内无后缀）+ 32 个散装字体
+                        # （带 -Centered/-Scaled 后缀）；artifact 同时提供拆分与
+                        # 打包两种形态；metadata-audit 逐包审计分发资产
 src/app/                # 字体预览 / 下载页（Next.js，含 2:1 对齐演示，
                         # 字体从 GitHub Latest Release 动态加载，默认展示居中版）
 ```

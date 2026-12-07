@@ -14,13 +14,20 @@ name: Build JetHan Mono
 #       run_tests:   是否运行测试 job (默认勾选; 取消勾选则本次不会发布)
 #
 # job 结构:
-#   build   分组去重(8字重→6组) → 子集化 → CFF转TTF (共享层, 只跑一次)
-#           → 按变体循环 [步进吸附 → 拼合] (centered=不缩放居中 / scaled=x1.2满格)
-#           → 改名+woff2 (SKIP_VERIFY=1, JOBS 阶段内并行, 校验拆至 test)
+#   build    分组去重(8字重→6组) → 子集化 → CFF转TTF (共享层, 只跑一次)
+#            → 按变体循环 [步进吸附 → 拼合] (centered=不缩放居中 / scaled=x1.2满格)
+#            → 改名+woff2 (SKIP_VERIFY=1, JOBS 阶段内并行, 校验拆至 test)
+#            → 打包 4 个发行压缩包 (与 Release 完全同构, 版本号取自字体 nameID 5)
 #   test    verify.py 静态度量 + invariant_test.py 全字形 JBM 保真
 #           + shape_test.py HarfBuzz 塑形, 双变体 x 8 字重
 #           (--verify-only 模式: 下载 build 产物 + 上游缓存作对比基准)
-#   release 打包并发布 4 个压缩包 + 全部散装字体:
+#   win-gate Windows 原生渲染门禁 (windows-latest): 每字体独立进程探测
+#           GDI (xAvgCharWidth/tmAveCharWidth 契约 + 全角步进 + TextOut 墨迹间隙)
+#           与 DWrite (GlyphTypeface/FormattedText 塑形), 双变体 x 8 字重全检。
+#           发布质量门槛之一 —— fontview/Ditto 中文异常空白的根因回归锁
+#           (GDI 把 tmAveCharWidth 当 DBCS 半格宽, 全角步进=2xtmAve;
+#            根因链与归因矩阵见 docs/render-probe/)。
+#   release 发布 4 个压缩包 + 全部散装字体:
 #           JetHanMono-<版本>-Centered.zip      居中版 TTF (8 字重) + OFL
 #           JetHanMono-<版本>-Scaled.zip        缩放版 TTF (8 字重) + OFL
 #           JetHanMono-<版本>-Centered_woff.zip 居中版 WOFF2 (8 字重) + OFL
@@ -31,6 +38,11 @@ name: Build JetHan Mono
 #           文件名带 -Centered/-Scaled 后缀 (JetHanMono-Bold-Centered.ttf),
 #           内容与包内完全一致, 便于免解包下载单档字重;
 #           预览站从 Latest Release 动态加载散装 woff2 (经服务端代理)。
+#
+# artifact 形态 (每次构建都同时提供, 与 Release 资产同构):
+#   JetHanMono-fonts    拆分形态: centered/ scaled/ 目录下 8 字重 ttf+woff2 + OFL
+#   JetHanMono-packages 打包形态: 4 个发行压缩包 (同 Release 压缩包, 逐字节一致)
+#   win-gate-results    Windows 渲染门禁报告 (每字体 PASS/FAIL 详情 + 渲染 PNG)
 #
 # 上游字体缓存:
 #   JetBrains Mono + Noto CJK 源字体 (~140MB) 存入 actions/cache;
@@ -147,13 +159,61 @@ jobs:
             test -s font-build/output/$V/JetHanMono-OFL.txt
           done
 
-      - name: 上传构建产物 (两套变体; 目录结构保留 centered/ scaled/)
+      - name: 打包发行压缩包 (与 Release 完全同构; artifact 同时提供拆分+打包两种形态)
+        run: |
+          set -euo pipefail
+          ROOT="$PWD"
+          mkdir -p font-build/packages pkg
+
+          # 版本号取自构建产物 nameID 5 ("Version 1.007;...") —— 保证压缩包
+          # 命名与字体内部版本一致, 不引入第二处版本号维护点
+          FONT_VERSION=$(python3 -c "from fontTools.ttLib import TTFont; import re; f = TTFont('font-build/output/centered/JetHanMono-Regular.ttf'); n5 = f['name'].getDebugName(5) or ''; m = re.search(r'Version\\s+(\\d+(?:\\.\\d+)+)', n5); print(m.group(1) if m else 'unknown')")
+          test -n "$FONT_VERSION" && test "$FONT_VERSION" != "unknown" \
+            || { echo "ERROR: 无法从 nameID 5 解析版本号"; exit 1; }
+          echo "构建版本 (nameID 5): $FONT_VERSION"
+
+          # ---- 4 个压缩包: 字体不带变体后缀, 平铺在包根 + 根级 OFL ----
+          for V in centered scaled; do
+            VCAP="${V^}"                          # Centered / Scaled
+            STAGE="pkg/$V-ttf"
+            rm -rf "$STAGE"; mkdir -p "$STAGE"
+            cp font-build/output/$V/JetHanMono-*.ttf font-build/output/$V/JetHanMono-OFL.txt "$STAGE/"
+            ( cd "$STAGE" && zip -q "$ROOT/font-build/packages/JetHanMono-${FONT_VERSION}-${VCAP}.zip" \
+                JetHanMono-*.ttf JetHanMono-OFL.txt )
+            STAGE="pkg/$V-woff"
+            rm -rf "$STAGE"; mkdir -p "$STAGE"
+            cp font-build/output/$V/JetHanMono-*.woff2 font-build/output/$V/JetHanMono-OFL.txt "$STAGE/"
+            ( cd "$STAGE" && zip -q "$ROOT/font-build/packages/JetHanMono-${FONT_VERSION}-${VCAP}_woff.zip" \
+                JetHanMono-*.woff2 JetHanMono-OFL.txt )
+          done
+
+          # ---- 完整性断言: 4 zip; 每包恰好 8 字体 + 1 OFL = 9 项; 包内无变体后缀 ----
+          N_ZIP=$(ls font-build/packages/JetHanMono-*.zip | wc -l)
+          test "$N_ZIP" = "4" || { echo "ERROR: 压缩包数量 $N_ZIP != 4"; exit 1; }
+          for Z in font-build/packages/JetHanMono-*.zip; do
+            N=$(unzip -Z1 "$Z" | grep -c 'JetHanMono-')
+            test "$N" = "9" || { echo "ERROR: $Z 条目数 $N != 9"; unzip -Z1 "$Z"; exit 1; }
+            if unzip -Z1 "$Z" | grep -E -- '-(Centered|Scaled)\\.(ttf|woff2)$'; then
+              echo "ERROR: $Z 包内文件不应带变体后缀"; exit 1
+            fi
+          done
+          echo "== 发行压缩包 ($FONT_VERSION) =="
+          ls -la font-build/packages/
+
+      - name: 上传构建产物-拆分形态 (两套变体; 目录结构保留 centered/ scaled/)
         uses: actions/upload-artifact@v7
         with:
           name: JetHanMono-fonts
           path: |
             font-build/output/centered/JetHanMono-*
             font-build/output/scaled/JetHanMono-*
+          if-no-files-found: error
+
+      - name: 上传构建产物-打包形态 (4 个发行压缩包, 与 Release 资产同构)
+        uses: actions/upload-artifact@v7
+        with:
+          name: JetHanMono-packages
+          path: font-build/packages/JetHanMono-*.zip
           if-no-files-found: error
 
       - name: 上传 CJK 中间产物 (test job 的 verify 对比基准, 双变体)
@@ -233,45 +293,77 @@ jobs:
           path: font-build/build-logs/
           if-no-files-found: ignore
 
+  win-gate:
+    name: Windows 原生渲染门禁 (GDI + DirectWrite, 双变体 x 8 字重)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 下载构建产物 (output/, 目录结构随 artifact 保留)
+        uses: actions/download-artifact@v8
+        with:
+          name: JetHanMono-fonts
+          path: font-build/output
+
+      - name: Windows 原生渲染门禁 (每字体独立进程, GDI 契约 + DWrite 塑形)
+        # 断言 v1.007 GDI 契约: tmAveCharWidth==600 (xAvgCharWidth),
+        # 全角步进=1200 (非 2x 异常值), 混排 extent 全套, TextOut 渲染无全格空白,
+        # DWrite GlyphTypeface/FormattedText 塑形步进 1200/600。
+        # 任何一项 FAIL 即 job 失败, 直接阻断发布 (release needs 本 job)。
+        shell: powershell
+        run: font-build/tools/win_gate/win_gate.ps1 -FontRoot font-build/output -OutDir win-gate-results
+
+      - name: 上传门禁结果 (每字体 PASS/FAIL 详情 + 渲染 PNG)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: win-gate-results
+          path: win-gate-results/
+          if-no-files-found: error
+
   release:
     name: 发布 GitHub Release (双变体压缩包)
     if: >-
       (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
       || startsWith(github.ref, 'refs/tags/jethan-v')
-    needs: [build, test]
+    needs: [build, test, win-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - name: 下载构建产物 (centered/ 与 scaled/ 目录结构随 artifact 保留)
+      - name: 下载构建产物-拆分形态 (centered/ 与 scaled/ 目录结构随 artifact 保留)
         uses: actions/download-artifact@v8
         with:
           name: JetHanMono-fonts
           path: dist
 
-      - name: 打包 4 个压缩包 + 散装字体 (包内无后缀 / 散装带 -Centered/-Scaled 后缀)
+      - name: 下载构建产物-打包形态 (构建期已打包的 4 个压缩包)
+        uses: actions/download-artifact@v8
+        with:
+          name: JetHanMono-packages
+          path: packages
+
+      - name: 整理发行资产 (压缩包版本号对齐 TAG + 散装字体带后缀)
         env:
           TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
           VERSION="${TAG#jethan-v}"   # jethan-v1.004 -> 1.004; 前缀不符时原样保留
-          ROOT="$PWD"
-          mkdir -p pkg dist
+          mkdir -p dist
 
-          # ---- 4 个压缩包: 字体不带变体后缀, 平铺在包根 + 根级 OFL ----
-          for V in centered scaled; do
-            VCAP="${V^}"                          # Centered / Scaled
-            STAGE="pkg/$V-ttf"
-            mkdir -p "$STAGE"
-            cp dist/$V/JetHanMono-*.ttf dist/$V/JetHanMono-OFL.txt "$STAGE/"
-            ( cd "$STAGE" && zip -q "$ROOT/dist/JetHanMono-${VERSION}-${VCAP}.zip" \
-                JetHanMono-*.ttf JetHanMono-OFL.txt )
-            STAGE="pkg/$V-woff"
-            mkdir -p "$STAGE"
-            cp dist/$V/JetHanMono-*.woff2 dist/$V/JetHanMono-OFL.txt "$STAGE/"
-            ( cd "$STAGE" && zip -q "$ROOT/dist/JetHanMono-${VERSION}-${VCAP}_woff.zip" \
-                JetHanMono-*.woff2 JetHanMono-OFL.txt )
+          # ---- 压缩包: 直接复用构建期产物 (与 artifact 打包形态逐字节一致),
+          #      仅当 TAG 版本与构建版本不同时按 TAG 重命名 ----
+          PKGVER="$(ls packages/JetHanMono-*-Centered.zip | sed -E 's/.*JetHanMono-([0-9][0-9.]*)-Centered\.zip$/\1/')"
+          test -n "$PKGVER" || { echo "ERROR: 无法从压缩包文件名解析构建版本"; exit 1; }
+          if [ "$PKGVER" != "$VERSION" ]; then
+            echo "构建版本 $PKGVER -> 按 TAG 版本 $VERSION 重命名压缩包"
+          fi
+          for Z in packages/JetHanMono-*.zip; do
+            B="$(basename "$Z")"
+            cp "$Z" "dist/${B//$PKGVER/$VERSION}"
           done
 
           # ---- 散装字体: 全部 8 字重 x 2 方案 x ttf/woff2, 文件名带方案后缀 ----
@@ -328,6 +420,18 @@ jobs:
             枚举（GB2312/Big5/Shift-JIS/Wansung/Johab）均与字形覆盖相称。
             几何/度量/cmap 无任何变化。
 
+            **1.007 修复 Windows GDI 全角步进异常** —— fontview.exe / 原生字体
+            选择器 / Ditto 中文字符间约一字宽空白的根因: fontTools Merger 收尾
+            会把 OS/2.xAvgCharWidth 重算为全部字形宽度的算术平均（本字体 CJK
+            字形占 96%, 被拉到 1176）, 而 Windows GDI 把 tmAveCharWidth（= 该
+            字段）当作 DBCS 半格宽参与步进计算, 全角步进 = 2 x 1176 = 2352,
+            每个汉字凭空多出约一个全角格空白。1.007 按 OS/2 旧版加权公式把
+            xAvgCharWidth 收敛回拉丁格宽 600（与 JetBrains Mono 上游、
+            Sarasa Gothic 显式做法一致）, GDI 步进恢复 2 x 600 = 1200 的 2:1
+            网格; 自本版起 CI 新增 Windows 原生渲染门禁（GDI + DirectWrite
+            探针, 双变体 x 8 字重全检）锁定该行为。轮廓/cmap/hinting 无任何
+            变化, 根因链与归因矩阵见仓库 docs/render-probe/。
+
             ## 压缩包（4 个, 包内字体文件**不带**变体后缀, 平铺 + OFL, 解压即用）
 
             | 压缩包 | 方案 | 内容 |
@@ -366,6 +470,10 @@ jobs:
             - 编辑器中文两侧/右侧出现空白: 先按上面方法确认装的是哪个方案
               （居中方案两侧留白属设计使然）, 再用其它应用交叉验证,
               并检查 IDE 是否在两次对比之间自动更新过。
+            - fontview/字体选择器/Ditto 中文字符间约一字宽空白: GDI 全角步进
+              缺陷已在 1.007 修复; 若升级后仍复现, 多为 Windows Fonts 目录
+              同名族残留旧文件/字体缓存未刷新, 请彻底卸载后重启重装
+              （详见仓库 README 排障指引）。
 
             - 英文/代码字形: JetBrains Mono v2.304（优先, 含编程连字 calt）
             - 中文字形: 思源等宽 / Noto Sans Mono CJK SC（CJK 补充, 全宽 1200u = 2×拉丁 600u）
