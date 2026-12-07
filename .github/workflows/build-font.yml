@@ -308,9 +308,13 @@ jobs:
           path: font-build/output
 
       - name: Windows 原生渲染门禁 (每字体独立进程, GDI 契约 + DWrite 塑形)
-        # 断言 v1.007 GDI 契约: tmAveCharWidth==600 (xAvgCharWidth),
-        # 全角步进=1200 (非 2x 异常值), 混排 extent 全套, TextOut 渲染无全格空白,
-        # DWrite GlyphTypeface/FormattedText 塑形步进 1200/600。
+        # 断言 v1.007 GDI 契约: tmAveCharWidth==600±1 (xAvgCharWidth),
+        # 全角步进=1200±2 (非 2x 异常值), 混排 extent 全套 (±2/字符),
+        # TextOut 渲染无全格空白, DWrite GlyphTypeface/FormattedText 塑形 1200/600。
+        # 容差说明: ppem=1000 下 GDI 解释器对细字重 (Thin/ExtraLight) 的
+        # 网格拟合会使有效步进 +0.5/字符 (拉丁 600→600.5, 全角→1201),
+        # 实用字号 (em=64) 与 DWrite 设计度量全部精确; v1.007 缺陷签名是
+        # +1152/字符 (2352/4704), ±容差不削弱回归锁。
         # 任何一项 FAIL 即 job 失败, 直接阻断发布 (release needs 本 job)。
         shell: powershell
         run: font-build/tools/win_gate/win_gate.ps1 -FontRoot font-build/output -OutDir win-gate-results

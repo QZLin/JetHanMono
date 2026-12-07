@@ -106,10 +106,16 @@ runner** 上的逐字体独立进程探测：
    众数 advance 一致性，防回归。
 3. CI（build-font.yml）新增 **win-gate** job（windows-latest）：对双变体 ×
    8 字重全 16 个 ttf 逐字体独立进程断言 GDI 契约
-   （tmAveCharWidth==600、全角步进 1200、混排 extent 全套、TextOut 渲染
-   无全格空白）与 DWrite 塑形（GlyphTypeface/FormattedText），作为发布
-   质量门槛（release job `needs` 该 job）。门禁脚本在
+   （tmAveCharWidth==600±1、全角步进 1200±2、混排 extent 全套 ±2/字符、
+   TextOut 渲染无全格空白）与 DWrite 塑形（GlyphTypeface/FormattedText），
+   作为发布质量门槛（release job `needs` 该 job）。门禁脚本在
    `font-build/tools/win_gate/`。
+   首轮门禁运行（run 47721904543）顺带发现一个无害现象并纳入容差：
+   在病理字号 ppem=1000 下，GDI TrueType 解释器对细字重（Thin/ExtraLight）
+   的网格拟合使有效步进 +0.5/字符（拉丁 600→600.5、全角=2×→1201），
+   实用字号（em=64）与 DWrite 设计度量（无 hinting）对全部 16 款字体
+   精确无误；v1.007 缺陷签名是 +1152/字符（2352/4704），±1/字符容差
+   不削弱回归锁。
 
 ## 升级注意与排障（如升级后仍见空白）
 

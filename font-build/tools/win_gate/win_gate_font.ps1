@@ -9,11 +9,11 @@
 #   GDI  (private load, em=1000 so 1px == 1 design unit, upem=1000):
 #     G1  font registers and enumerates under a non-@ JetHan family
 #     G2  GetGlyphIndicesW(U+4E2D) maps to a real glyph (not .notdef)
-#     G3  GetTextMetricsW.tmAveCharWidth == 600        (= latin cell width)
-#     G4  GetCharWidth32W(U+4E2D) == 1200              (must NOT be 2 x tmAve-overflow)
-#     G5  GetTextExtentPoint32W @em1000:
-#           "AB"=1200  U+4E2D=1200  "U+4E2DU+6587"=2400  "AU+4E2DB"=2400
-#           "A U+4E2D B"=3600  "A U+3000U+4E2D U+3000B"=4800
+#     G3  GetTextMetricsW.tmAveCharWidth == 600 +-1   (= latin cell width)
+#     G4  GetCharWidth32W(U+4E2D) == 1200 +-2         (must NOT be ~2 x broken tmAve)
+#     G5  GetTextExtentPoint32W @em1000 (tol = 2 per char):
+#           "AB"=1200+-2  U+4E2D=1200+-2  "U+4E2DU+6587"=2400+-4  "AU+4E2DB"=2400+-4
+#           "A U+4E2D B"=3600+-6  "A U+3000U+4E2D U+3000B"=4800+-6
 #     G6  GetTextExtentPoint32W @em64: "AB"=77+-2, "U+4E2DU+6587"=154+-3,
 #         "AU+4E2DB"=154+-3   (practical-size advance check)
 #     G7  GetGlyphOutlineW(U+4E2D) rasterizes ink > 0 bytes
@@ -30,6 +30,14 @@
 #
 # Emits result.json (checks + metrics) and exits 0/1.
 # All source is ASCII: CJK test chars are built from [char] codepoints.
+#
+# Tolerances (CI run 47721904543 evidence): at the pathological ppem=1000, GDI's
+# TrueType interpreter grid-fits JBM hinting so the EFFECTIVE advance of thin
+# weights (Thin/ExtraLight) inflates by +0.5/char (latin 600 -> 600.5, full-width
+# = 2 x 600.5 = 1201); every practical size (em=64, G6/G8) stays exact and
+# DWrite design metrics are exact for all 16 fonts. The v1.007 bug signature is
+# +1152/char (width 2352, extent 4704, gap ~1 cell) - the +-1/char tolerance
+# keeps the regression lock while tolerating that interpreter rounding.
 param(
   [Parameter(Mandatory=$true)][string]$FontPath,
   [Parameter(Mandatory=$true)][string]$OutDir,
@@ -230,23 +238,23 @@ try {
   $tm = New-Object 'GateG+TEXTMETRICW'
   [void][GateG]::GetTextMetricsW($hdc, [ref]$tm)
   $gdiMetrics = [ordered]@{ face_now=$faceNow; tmAveCharWidth=$tm.tmAveCharWidth; tmMaxCharWidth=$tm.tmMaxCharWidth; tmHeight=$tm.tmHeight; tmCharSet=$tm.tmCharSet }
-  Add-Check 'G3' 'GDI tmAveCharWidth == 600 (xAvgCharWidth contract)' 600 $tm.tmAveCharWidth ($tm.tmAveCharWidth -eq 600)
+  Add-Check 'G3' 'GDI tmAveCharWidth == 600 +-1 (xAvgCharWidth contract)' '600+-1' $tm.tmAveCharWidth ([Math]::Abs($tm.tmAveCharWidth - 600) -le 1)
 
   $wid = New-Object 'int[]' 1
   $okW = [GateG]::GetCharWidth32W($hdc, 0x4E2D, 0x4E2D, $wid)
-  Add-Check 'G4' 'GDI GetCharWidth32W(U+4E2D) == 1200' 1200 $(if ($okW) { $wid[0] } else { $null }) ($okW -and $wid[0] -eq 1200)
+  Add-Check 'G4' 'GDI GetCharWidth32W(U+4E2D) == 1200 +-2' '1200+-2' $(if ($okW) { $wid[0] } else { $null }) ($okW -and [Math]::Abs($wid[0] - 1200) -le 2)
 
   foreach ($t in @(
-    @{ id='G5a'; label='AB';                 s=$sAB;    want=1200 },
-    @{ id='G5b'; label='U+4E2D';             s=$sZh;    want=1200 },
-    @{ id='G5c'; label='U+4E2DU+6587';       s=$sZhWen; want=2400 },
-    @{ id='G5d'; label='AU+4E2DB';           s=$sAZB;   want=2400 },
-    @{ id='G5e'; label='A_sp_U+4E2D_sp_B';   s=$sASZB;  want=3600 },
-    @{ id='G5f'; label='A_isp_U+4E2D_isp_B'; s=$sAIZB;  want=4800 }
+    @{ id='G5a'; label='AB';                 s=$sAB;    want=1200; tol=2 },
+    @{ id='G5b'; label='U+4E2D';             s=$sZh;    want=1200; tol=2 },
+    @{ id='G5c'; label='U+4E2DU+6587';       s=$sZhWen; want=2400; tol=4 },
+    @{ id='G5d'; label='AU+4E2DB';           s=$sAZB;   want=2400; tol=4 },
+    @{ id='G5e'; label='A_sp_U+4E2D_sp_B';   s=$sASZB;  want=3600; tol=6 },
+    @{ id='G5f'; label='A_isp_U+4E2D_isp_B'; s=$sAIZB;  want=4800; tol=6 }
   )) {
     $sz = New-Object 'GateG+SIZE'
     [void][GateG]::GetTextExtentPoint32W($hdc, $t.s, $t.s.Length, [ref]$sz)
-    Add-Check $t.id ("GDI extent @em1000 '" + $t.label + "'") $t.want $sz.cx ($sz.cx -eq $t.want)
+    Add-Check $t.id ("GDI extent @em1000 '" + $t.label + "'") ("$($t.want)+-$($t.tol)") $sz.cx ([Math]::Abs($sz.cx - $t.want) -le $t.tol)
   }
 
   # ---- ink: GetGlyphOutlineW GGO_GRAY8_BITMAP ----
